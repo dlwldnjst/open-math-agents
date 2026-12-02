@@ -27,7 +27,7 @@ The two inequalities are independent mathematical tasks, and one of them is alre
 
 So this reduction separates a theorem of the literature (a formalisation job) from the open
 direction (a research job), and neither step alone is the target: each is one inequality with its
-own threshold `M`, and `main` combines the two thresholds with `max`.
+own threshold `M`, and `main` adds the two thresholds.
 -/
 
 namespace OMA.R_Erdos241_erdos_241_R2_H2_R1
