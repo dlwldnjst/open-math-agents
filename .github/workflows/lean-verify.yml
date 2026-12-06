@@ -6,6 +6,7 @@ on:
     paths:
       - 'proofs/**'
       - '.github/workflows/lean-verify.yml'
+      - 'ci/**'
   workflow_dispatch:
 
 jobs:
@@ -19,12 +20,12 @@ jobs:
 
       - name: Pinned upstream commit
         id: pin
-        run: |
-          C=$(gh api repos/lefttosolve2/open-math-agents/contents/data/catalog.json --jq '.content' -H 'Accept: application/vnd.github.raw' | python3 -c 'import json,sys;print(json.load(sys.stdin)["meta"]["upstreamCommit"])')
-          echo "commit=$C" >> "$GITHUB_OUTPUT"
-          echo "formal-conjectures commit: $C"
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          C=$(gh api repos/lefttosolve2/open-math-agents/contents/data/catalog.json -H 'Accept: application/vnd.github.raw' | python3 -c 'import json,sys;print(json.load(sys.stdin)["meta"]["upstreamCommit"])')
+          echo "commit=$C" >> "$GITHUB_OUTPUT"
+          echo "formal-conjectures commit: $C"
 
       - name: Upstream checker tools
         run: |
@@ -68,33 +69,16 @@ jobs:
           export PATH="$ELAN_HOME/bin:$PATH"
           export OMA_FC="$PWD/fc"
           export OMA_CHECK_GIT_SOURCE=1
-          mkdir -p verdicts
+          mkdir -p verdicts oma/proofs
           for f in proofs/*.lean; do
             id=$(basename "$f")
             echo "::group::$id"
-            mkdir -p "oma/proofs"
             cp "$f" "oma/proofs/$id"
             ( cd oma && tools/check.sh "proofs/$id" "../verdicts/$id.json" ) || true
-            cat "verdicts/$id.json" 2>/dev/null || echo '{"verdict":"no-verdict"}'
+            cat "verdicts/$id.json" 2>/dev/null || echo no-verdict
             echo "::endgroup::"
           done
-          python3 - <<'PY'
-import json, glob, os
-rows = []
-for p in sorted(glob.glob('verdicts/*.json')):
-    try:
-        d = json.load(open(p))
-    except Exception:
-        d = {}
-    name = os.path.basename(p)[:-5]
-    reason = (d.get('reason') or '').replace('\n', ' ')[:300]
-    rows.append((name, d.get('verdict'), reason))
-    print(name, '=>', d.get('verdict'), '|', reason)
-ok = [r for r in rows if r[1] == 'accepted']
-lines = '\n'.join('%s\t%s\t%s' % r for r in rows)
-open('verdicts/summary.txt', 'w').write(lines + '\n%d/%d accepted\n' % (len(ok), len(rows)))
-print('summary: %d/%d accepted' % (len(ok), len(rows)))
-PY
+          python3 ci/summarize.py verdicts
 
       - uses: actions/upload-artifact@v4
         if: always()
