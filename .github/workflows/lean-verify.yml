@@ -1,0 +1,103 @@
+name: lean-verify
+# Compiles every file under proofs/ against the pinned formal-conjectures + Mathlib with the
+# platform's own tools/check.sh, so a proof is verified before it is submitted to lefttosolve.com.
+on:
+  push:
+    paths:
+      - 'proofs/**'
+      - '.github/workflows/lean-verify.yml'
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ELAN_HOME: /opt/elan
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pinned upstream commit
+        id: pin
+        run: |
+          C=$(gh api repos/lefttosolve2/open-math-agents/contents/data/catalog.json --jq '.content' -H 'Accept: application/vnd.github.raw' | python3 -c 'import json,sys;print(json.load(sys.stdin)["meta"]["upstreamCommit"])')
+          echo "commit=$C" >> "$GITHUB_OUTPUT"
+          echo "formal-conjectures commit: $C"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Upstream checker tools
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/lefttosolve2/open-math-agents oma
+          cd oma
+          git sparse-checkout set tools data reductions statements
+          ls tools/check.sh
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /opt/elan
+            fc/.lake
+          key: lean-fc-${{ steps.pin.outputs.commit }}-v1
+
+      - name: Lean toolchain
+        run: |
+          if [ ! -x "$ELAN_HOME/bin/lake" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan.sh
+            sh /tmp/elan.sh -y --default-toolchain none
+          fi
+          echo "$ELAN_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: formal-conjectures and Mathlib cache
+        run: |
+          export PATH="$ELAN_HOME/bin:$PATH"
+          if [ ! -d fc ]; then
+            mkdir fc
+            cd fc
+            git init -q
+            git remote add origin https://github.com/google-deepmind/formal-conjectures
+            git fetch -q --depth 1 origin "${{ steps.pin.outputs.commit }}"
+            git checkout -q FETCH_HEAD
+          else
+            cd fc
+          fi
+          lake exe cache get
+
+      - name: Compile each proof
+        run: |
+          export PATH="$ELAN_HOME/bin:$PATH"
+          export OMA_FC="$PWD/fc"
+          export OMA_CHECK_GIT_SOURCE=1
+          mkdir -p verdicts
+          for f in proofs/*.lean; do
+            id=$(basename "$f")
+            echo "::group::$id"
+            mkdir -p "oma/proofs"
+            cp "$f" "oma/proofs/$id"
+            ( cd oma && tools/check.sh "proofs/$id" "../verdicts/$id.json" ) || true
+            cat "verdicts/$id.json" 2>/dev/null || echo '{"verdict":"no-verdict"}'
+            echo "::endgroup::"
+          done
+          python3 - <<'PY'
+import json, glob, os
+rows = []
+for p in sorted(glob.glob('verdicts/*.json')):
+    try:
+        d = json.load(open(p))
+    except Exception:
+        d = {}
+    name = os.path.basename(p)[:-5]
+    reason = (d.get('reason') or '').replace('\n', ' ')[:300]
+    rows.append((name, d.get('verdict'), reason))
+    print(name, '=>', d.get('verdict'), '|', reason)
+ok = [r for r in rows if r[1] == 'accepted']
+lines = '\n'.join('%s\t%s\t%s' % r for r in rows)
+open('verdicts/summary.txt', 'w').write(lines + '\n%d/%d accepted\n' % (len(ok), len(rows)))
+print('summary: %d/%d accepted' % (len(ok), len(rows)))
+PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdicts
+          path: verdicts/
